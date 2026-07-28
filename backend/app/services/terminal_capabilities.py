@@ -20,7 +20,7 @@ def _cached_tmux_command(target_id: str) -> str | None | object:
     return command
 
 
-def _remember_tmux_command(target_id: str, command: str | None) -> None:
+def _remember_tmux_command(target_id: str, command: str) -> None:
     _tmux_detection_cache[target_id] = (
         time.monotonic() + TMUX_DETECTION_CACHE_SECONDS,
         command,
@@ -37,11 +37,20 @@ async def detect_tmux_command(connection, target_id: str) -> str | None:
         return cast(str | None, cached)
     result = await connection.run(
         "command -v tmux || "
-        "for candidate in /opt/homebrew/bin/tmux /usr/local/bin/tmux /usr/bin/tmux /bin/tmux; do "
+        "for candidate in "
+        "$HOME/bin/tmux $HOME/.local/bin/tmux "
+        "/opt/homebrew/bin/tmux /usr/local/bin/tmux /usr/bin/tmux /bin/tmux /snap/bin/tmux; do "
         "if [ -x \"$candidate\" ]; then printf '%s\\n' \"$candidate\"; exit 0; fi; "
-        "done; exit 1",
+        "done; "
+        "shell=${SHELL:-}; "
+        "if [ -z \"$shell\" ] && command -v getent >/dev/null 2>&1; then "
+        "shell=$(getent passwd \"$(id -un)\" 2>/dev/null | cut -d: -f7); "
+        "fi; "
+        "if [ -x \"$shell\" ]; then exec \"$shell\" -lc 'command -v tmux'; fi; "
+        "exit 1",
         check=False,
     )
     command = result.stdout.strip().splitlines()[0] if result.exit_status == 0 and result.stdout.strip() else None
-    _remember_tmux_command(target_id, command)
+    if command:
+        _remember_tmux_command(target_id, command)
     return command

@@ -174,3 +174,19 @@ button, input, textarea { letter-spacing: 0; }
   .section-toolbar .ant-btn span { display: none; }
   .form-grid { grid-template-columns: 1fr; gap: 0; }
 }
+@font-face {
+  font-family: 'WebShell Iosevka';
+  src: url('./assets/fonts/iosevka-regular.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+0000-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F, U+2190-21FF, U+2200-22FF, U+2300-23FF, U+2500-259F, U+25A0-25FF;
+}
+
+@font-face {
+  font-family: 'WebShell Sarasa SC';
+  src: url('./assets/fonts/sarasa-ui-sc-light.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+}

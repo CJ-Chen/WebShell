@@ -616,7 +616,7 @@ function TerminalPane({ terminal }: { terminal: TerminalSession | null }) {
       cursorBlink: true,
       convertEol: false,
       scrollback: 50_000,
-      fontFamily: "'SFMono-Regular', Consolas, 'Liberation Mono', monospace",
+      fontFamily: "'WebShell Iosevka', 'WebShell Sarasa SC', 'Iosevka Term', 'Sarasa Term SC', 'Sarasa Gothic SC', 'SFMono-Regular', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Consolas, 'Liberation Mono', monospace",
       fontSize: 13,
       lineHeight: 1.25,
       theme: { background: '#101514', foreground: '#dbe5e1', cursor: '#57c5b6', selectionBackground: '#315c57' },
@@ -641,6 +641,16 @@ function TerminalPane({ terminal }: { terminal: TerminalSession | null }) {
         lastRows = xterm.rows
       }
     }
+    let fontsReady = true
+    void Promise.all([
+      document.fonts.load("13px 'WebShell Iosevka'", 'WebShell 0123 ->'),
+      document.fonts.load("13px 'WebShell Sarasa SC'", '终端中文测试'),
+    ]).then(() => {
+      if (!fontsReady || !containerRef.current) return
+      xterm.clearTextureAtlas()
+      sendSize(true)
+      xterm.refresh(0, xterm.rows - 1)
+    })
     socket.onopen = () => {
       setStatus('connecting')
       requestAnimationFrame(() => sendSize(true))
@@ -692,6 +702,25 @@ function TerminalPane({ terminal }: { terminal: TerminalSession | null }) {
         }
       })
     }
+    const pasteFromClipboardEvent = (event: ClipboardEvent) => {
+      const value = event.clipboardData?.getData('text/plain')
+      if (!value) return
+      event.preventDefault()
+      event.stopPropagation()
+      xterm.paste(value)
+      webShellClipboard = value
+      xterm.focus()
+    }
+    const terminalKeyHandler = (event: KeyboardEvent) => {
+      const pasteModifier = event.ctrlKey || event.metaKey
+      if (event.type === 'keydown' && pasteModifier && event.code === 'KeyV') {
+        // Let the browser dispatch its trusted paste event instead of sending ^V to the PTY.
+        // event.code is layout/case independent, so Ctrl/Cmd+v and Ctrl/Cmd+Shift+V both work.
+        return false
+      }
+      return true
+    }
+
     let wheelDelta = 0
     let wheelTimer: number | undefined
     const sendHistoryScroll = (delta: number) => {
@@ -729,12 +758,16 @@ function TerminalPane({ terminal }: { terminal: TerminalSession | null }) {
       return false
     }
     xterm.attachCustomWheelEventHandler(scrollHistory)
+    xterm.attachCustomKeyEventHandler(terminalKeyHandler)
     terminalElement.addEventListener('mouseup', copySelection)
     terminalElement.addEventListener('contextmenu', pasteOnRightClick, true)
+    terminalElement.addEventListener('paste', pasteFromClipboardEvent, true)
     return () => {
+      fontsReady = false
       observer.disconnect()
       terminalElement.removeEventListener('mouseup', copySelection)
       terminalElement.removeEventListener('contextmenu', pasteOnRightClick, true)
+      terminalElement.removeEventListener('paste', pasteFromClipboardEvent, true)
       if (wheelTimer !== undefined) window.clearTimeout(wheelTimer)
       input.dispose()
       socket.close()
