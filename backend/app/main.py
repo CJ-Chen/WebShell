@@ -3,10 +3,13 @@ from __future__ import annotations
 import time
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 from sqlalchemy import text
 
 from .config import get_settings
@@ -61,3 +64,18 @@ app.include_router(admin.router, prefix="/api/v1")
 app.include_router(targets.router, prefix="/api/v1")
 app.include_router(terminals.router, prefix="/api/v1")
 app.include_router(files.router, prefix="/api/v1")
+
+
+# Serve the built frontend (SPA) from frontend/dist when available.
+_frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+if _frontend_dist.is_dir():
+    # Static assets (JS/CSS/images) with hashed names.
+    app.mount("/assets", StaticFiles(directory=_frontend_dist / "assets"), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def spa_fallback(full_path: str):
+        """Serve index.html for all non-API, non-file routes (SPA client-side routing)."""
+        candidate = _frontend_dist / full_path
+        if full_path and candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(_frontend_dist / "index.html")

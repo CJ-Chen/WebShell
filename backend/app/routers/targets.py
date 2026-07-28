@@ -24,6 +24,7 @@ from ..services.audit import record_audit
 from ..services.encryption import secret_cache
 from ..services.rate_limit import rate_limiter
 from ..services.ssh import clear_saved_secret, save_target_secret, ssh_manager
+from ..services.terminal_capabilities import forget_tmux_command
 
 
 router = APIRouter(prefix="/targets", tags=["targets"])
@@ -119,6 +120,7 @@ async def update_target(
     for key, value in values.items():
         setattr(target, key, value.strip() if isinstance(value, str) else value)
     if identity_changed:
+        forget_tmux_command(target.id)
         target.host_key_algorithm = None
         target.host_key_fingerprint = None
         target.status = "unverified"
@@ -160,6 +162,7 @@ async def unlock_target(
 ) -> Message:
     target = await owned_target(db, target_id, context.user.id)
     persist = payload.save_secret or target.auth_method == "private_key"
+    forget_tmux_command(target.id)
     await save_target_secret(db, target, payload.secret, persist)
     await record_audit(
         db, "target.unlocked", "target", target.id, actor_id=context.user.id, request=request

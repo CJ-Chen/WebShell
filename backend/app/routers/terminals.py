@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shlex
 import uuid
 from datetime import datetime
 from typing import List
@@ -19,12 +20,12 @@ from ..models import TargetHost, TerminalSession, User, utcnow
 from ..schemas import Message, TerminalCreate, TerminalPublic, TerminalUpdate
 from ..services.audit import record_audit
 from ..services.ssh import ssh_manager
+from ..services.terminal_capabilities import detect_tmux_command
 from ..services.terminal_hub import terminal_hub
 from .targets import owned_target
 
 
 router = APIRouter(prefix="/terminals", tags=["terminals"])
-
 
 def terminal_dimension(value: str | None, default: int, minimum: int, maximum: int) -> int:
     try:
@@ -45,23 +46,30 @@ async def owned_terminal(db: AsyncSession, terminal_id: str, user_id: int) -> Te
     return terminal
 
 
-async def ensure_tmux_session(connection, session_name: str) -> None:
+async def ensure_tmux_session(
+    connection, tmux_command: str, session_name: str | None = None
+) -> None:
+    if session_name is None:
+        session_name = tmux_command
+        tmux_command = "tmux"
     history_limit = max(2_000, min(get_settings().tmux_history_limit, 500_000))
+    tmux = shlex.quote(tmux_command)
+    session = shlex.quote(session_name)
     existing = await connection.run(
-        f"tmux has-session -t {session_name}", check=False
+        f"{tmux} has-session -t {session}", check=False
     )
     if existing.exit_status == 0:
         await connection.run(
-            f"tmux set-option -g history-limit {history_limit} "
+            f"{tmux} set-option -g history-limit {history_limit} "
             "\\; set-option -g mouse off",
             check=False,
         )
         return
     created = await connection.run(
-        "tmux start-server "
+        f"{tmux} start-server "
         f"\\; set-option -g history-limit {history_limit} "
         "\\; set-option -g mouse off "
-        f"\\; new-session -d -s {session_name}",
+        f"\\; new-session -d -s {session}",
         check=False,
     )
     if created.exit_status != 0:
@@ -97,22 +105,13 @@ async def create_terminal(
     target = await owned_target(db, payload.target_id, context.user.id)
     terminal_id = str(uuid.uuid4())
     remote_session_name = f"ws_{terminal_id.replace('-', '')}"
-    connection, _identity, _destination = await ssh_manager.connect(db, target)
-    try:
-        result = await connection.run("command -v tmux >/dev/null 2>&1", check=False)
-        persistence_mode = "tmux" if result.exit_status == 0 else "shell"
-        if persistence_mode == "tmux":
-            await ensure_tmux_session(connection, remote_session_name)
-    finally:
-        connection.close()
-        await connection.wait_closed()
     terminal = TerminalSession(
         id=terminal_id,
         owner_id=context.user.id,
         target_id=target.id,
         name=payload.name.strip(),
         remote_session_name=remote_session_name,
-        persistence_mode=persistence_mode,
+        persistence_mode="auto",
     )
     db.add(terminal)
     await record_audit(
@@ -121,7 +120,7 @@ async def create_terminal(
         "terminal",
         terminal.id,
         actor_id=context.user.id,
-        detail={"target_id": target.id, "mode": persistence_mode},
+        detail={"target_id": target.id, "mode": "auto"},
         request=request,
     )
     await db.commit()
@@ -155,8 +154,10 @@ async def delete_terminal(
     if terminal.persistence_mode == "tmux":
         connection, _identity, _destination = await ssh_manager.connect(db, target)
         try:
+            tmux_command = await detect_tmux_command(connection, target.id)
+            tmux = shlex.quote(tmux_command) if tmux_command else "tmux"
             await connection.run(
-                f"tmux kill-session -t {terminal.remote_session_name}", check=False
+                f"{tmux} kill-session -t {shlex.quote(terminal.remote_session_name)}", check=False
             )
         finally:
             connection.close()
@@ -192,7 +193,10 @@ async def _receive_terminal_input(
     process,
     connection,
     tmux_session: str | None,
+    tmux_command: str | None = None,
 ) -> None:
+    tmux = shlex.quote(tmux_command) if tmux_command else "tmux"
+    quoted_tmux_session = shlex.quote(tmux_session) if tmux_session else ""
     history_active = False
     while True:
         message = await websocket.receive_text()
@@ -205,7 +209,7 @@ async def _receive_terminal_input(
             data = str(payload.get("data", ""))
             if history_active and tmux_session:
                 await connection.run(
-                    f"tmux send-keys -X -t {tmux_session} cancel", check=False
+                    f"{tmux} send-keys -X -t {quoted_tmux_session} cancel", check=False
                 )
                 history_active = False
                 if data in {"q", "\x1b"}:
@@ -224,10 +228,10 @@ async def _receive_terminal_input(
                 if direction == "down":
                     continue
             action = "scroll-up" if direction == "up" else "scroll-down-and-cancel"
-            enter_history = f"tmux copy-mode -t {tmux_session}; " if not history_active else ""
+            enter_history = f"{tmux} copy-mode -t {quoted_tmux_session}; " if not history_active else ""
             result = await connection.run(
-                f"{enter_history}tmux send-keys -X -t {tmux_session} -N {lines} {action}; "
-                f"tmux display-message -p -t {tmux_session} '#{{pane_in_mode}}'",
+                f"{enter_history}{tmux} send-keys -X -t {quoted_tmux_session} -N {lines} {action}; "
+                f"{tmux} display-message -p -t {quoted_tmux_session} '#{{pane_in_mode}}'",
                 check=False,
             )
             history_active = result.stdout.strip().endswith("1")
@@ -269,13 +273,27 @@ async def terminal_websocket(websocket: WebSocket, terminal_id: str) -> None:
         process = None
         try:
             await websocket.send_json(
-                {"type": "status", "status": "connecting", "mode": terminal_mode}
+                {"type": "status", "status": "connecting_ssh", "mode": terminal_mode}
             )
             connection, _identity, _destination = await ssh_manager.connect(db, target)
             command = None
-            if terminal_mode == "tmux":
-                await ensure_tmux_session(connection, remote_session_name)
-                command = f"tmux attach-session -t {remote_session_name}"
+            tmux_command = None
+            await websocket.send_json(
+                {"type": "status", "status": "checking_tmux", "mode": terminal_mode}
+            )
+            tmux_command = await detect_tmux_command(connection, target.id)
+            if tmux_command:
+                terminal_mode = "tmux"
+                await websocket.send_json(
+                    {"type": "status", "status": "starting_tmux", "mode": terminal_mode}
+                )
+                await ensure_tmux_session(connection, tmux_command, remote_session_name)
+                command = f"{shlex.quote(tmux_command)} attach-session -t {shlex.quote(remote_session_name)}"
+            else:
+                terminal_mode = "shell"
+                await websocket.send_json(
+                    {"type": "status", "status": "starting_shell", "mode": terminal_mode}
+                )
             process = await connection.create_process(
                 command,
                 term_type="xterm-256color",
@@ -283,6 +301,7 @@ async def terminal_websocket(websocket: WebSocket, terminal_id: str) -> None:
                 encoding=None,
             )
             terminal.status = "connected"
+            terminal.persistence_mode = terminal_mode
             terminal.last_connected_at = utcnow()
             await db.commit()
             await websocket.send_json(
@@ -294,6 +313,7 @@ async def terminal_websocket(websocket: WebSocket, terminal_id: str) -> None:
                     process,
                     connection,
                     remote_session_name if terminal_mode == "tmux" else None,
+                    tmux_command if terminal_mode == "tmux" else None,
                 )
             )
             output_task = asyncio.create_task(_send_terminal_output(websocket, process))

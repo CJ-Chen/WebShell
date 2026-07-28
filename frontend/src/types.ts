@@ -34,7 +34,7 @@ export interface TerminalSession {
   id: string
   target_id: string
   name: string
-  persistence_mode: 'tmux' | 'shell'
+  persistence_mode: 'auto' | 'tmux' | 'shell'
   status: string
   created_at: string
   last_connected_at: string | null

@@ -597,9 +597,21 @@ function TerminalPane({ terminal }: { terminal: TerminalSession | null }) {
   const { message } = AntApp.useApp()
   const containerRef = useRef<HTMLDivElement>(null)
   const [status, setStatus] = useState('disconnected')
+  const [displayMode, setDisplayMode] = useState<TerminalSession['persistence_mode']>('auto')
+  const displayModeRef = useRef<TerminalSession['persistence_mode']>('auto')
+  const statusText: Record<string, string> = {
+    connecting_ssh: 'SSH 握手中',
+    checking_tmux: '检测 tmux',
+    starting_tmux: '启动 tmux',
+    starting_shell: '启动 shell',
+    connected: '已连接',
+    disconnected: '已断开',
+  }
 
   useEffect(() => {
     if (!terminal || !containerRef.current) return
+    setDisplayMode(terminal.persistence_mode)
+    displayModeRef.current = terminal.persistence_mode
     const xterm = new Terminal({
       cursorBlink: true,
       convertEol: false,
@@ -639,6 +651,10 @@ function TerminalPane({ terminal }: { terminal: TerminalSession | null }) {
           const payload = JSON.parse(event.data)
           if (payload.type === 'status') {
             setStatus(payload.status)
+            if (payload.mode) {
+              displayModeRef.current = payload.mode
+              setDisplayMode(payload.mode)
+            }
             if (payload.status === 'connected') requestAnimationFrame(() => sendSize(true))
           }
           if (payload.type === 'error') xterm.writeln(`\r\n[${payload.message}]`)
@@ -694,7 +710,7 @@ function TerminalPane({ terminal }: { terminal: TerminalSession | null }) {
       wheelTimer = delta ? window.setTimeout(flushHistoryScroll, 32) : undefined
     }
     const scrollHistory = (event: WheelEvent) => {
-      if (terminal.persistence_mode !== 'tmux' || socket.readyState !== WebSocket.OPEN) return true
+      if (displayModeRef.current !== 'tmux' || socket.readyState !== WebSocket.OPEN) return true
       event.preventDefault()
       if (wheelDelta && Math.sign(wheelDelta) !== Math.sign(event.deltaY)) {
         if (wheelTimer !== undefined) window.clearTimeout(wheelTimer)
@@ -730,10 +746,10 @@ function TerminalPane({ terminal }: { terminal: TerminalSession | null }) {
   return (
     <div className="terminal-pane">
       <div className="terminal-toolbar">
-        <div><TerminalIcon size={15} /><strong>{terminal.name}</strong><Tag color={terminal.persistence_mode === 'tmux' ? 'success' : 'warning'}>{terminal.persistence_mode}</Tag></div>
-        <span className={`connection-state ${status}`}><i />{status === 'connected' ? '已连接' : status === 'connecting' ? '连接中' : '已断开'}</span>
+        <div><TerminalIcon size={15} /><strong>{terminal.name}</strong><Tag color={displayMode === 'tmux' ? 'success' : displayMode === 'auto' ? 'processing' : 'warning'}>{displayMode}</Tag></div>
+        <span className={`connection-state ${status === 'connected' ? 'connected' : status === 'disconnected' ? 'disconnected' : 'connecting'}`}><i />{statusText[status] || '连接中'}</span>
       </div>
-      {terminal.persistence_mode === 'shell' && <Alert banner type="warning" showIcon message="目标机未安装 tmux，断开后任务可能结束" />}
+      {displayMode === 'shell' && <Alert banner type="warning" showIcon message="未在当前 SSH 会话的 PATH/常见路径中找到 tmux，已降级为普通 shell；断开后任务可能结束" />}
       <div ref={containerRef} className="xterm-host" />
     </div>
   )
@@ -905,6 +921,7 @@ function WorkspacePage() {
   const [selectedTargetId, setSelectedTargetId] = useState<string>('')
   const [selectedTerminalId, setSelectedTerminalId] = useState<string>('')
   const [createOpen, setCreateOpen] = useState(false)
+  const [creatingTerminal, setCreatingTerminal] = useState(false)
   const [mobileLayout, setMobileLayout] = useState(() => window.matchMedia('(max-width: 760px)').matches)
   const [terminalListCollapsed, setTerminalListCollapsed] = useState(() => localStorage.getItem('webshell:terminal-list-collapsed') === '1')
   const [fileManagerCollapsed, setFileManagerCollapsed] = useState(() => localStorage.getItem('webshell:file-manager-collapsed') === '1')
@@ -932,12 +949,15 @@ function WorkspacePage() {
 
   const createTerminal = async () => {
     const values = await form.validateFields()
+    setCreatingTerminal(true)
     try {
       const terminal = await api<TerminalSession>('/terminals', {
         method: 'POST', body: JSON.stringify({ target_id: selectedTargetId, name: values.name }),
       })
       setCreateOpen(false); form.resetFields(); await loadTerminals(); setSelectedTerminalId(terminal.id)
+      message.info('终端记录已创建，正在连接目标机并检测 tmux…')
     } catch (error) { message.error(errorMessage(error)) }
+    finally { setCreatingTerminal(false) }
   }
 
   const deleteTerminal = async (terminal: TerminalSession) => {
@@ -1032,7 +1052,8 @@ function WorkspacePage() {
           ) : <FileManager target={selectedTarget} onCollapse={toggleFileManager} />}
         </div>
       )}
-      <Modal title="新建终端" open={createOpen} onCancel={() => setCreateOpen(false)} onOk={() => void createTerminal()} okText="创建">
+      <Modal title="新建终端" open={createOpen} onCancel={() => setCreateOpen(false)} onOk={() => void createTerminal()} okText="创建" confirmLoading={creatingTerminal}>
+        <Alert type="info" showIcon className="modal-help" message="创建会立即完成；首次打开终端时会进行 SSH 握手、检测 tmux 并启动远端 shell。检测会查 PATH 以及 /opt/homebrew/bin、/usr/local/bin 等常见路径。" />
         <Form form={form} layout="vertical" initialValues={{ name: `Terminal ${targetTerminals.length + 1}` }}>
           <Form.Item name="name" label="终端名称" rules={[{ required: true }]}><Input /></Form.Item>
         </Form>

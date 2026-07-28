@@ -34,7 +34,7 @@ frontend-install = { cmd = "npm --prefix frontend install", description = "Insta
 frontend = { cmd = "npm --prefix frontend run dev", depends-on = ["frontend-install"], description = "Run the Vite development server" }
 frontend-build = { cmd = "npm --prefix frontend run build", depends-on = ["frontend-install"], description = "Build the frontend" }
 frontend-lint = { cmd = "npm --prefix frontend run lint", depends-on = ["frontend-install"], description = "Lint the frontend" }
-test-backend = { cmd = "pytest backend/tests", description = "Run backend tests" }
+test-backend = { cmd = "python -m pytest backend/tests", description = "Run backend tests" }
 check-backend = { cmd = "python -m compileall -q backend/app", description = "Compile-check backend Python" }
 migrate = { cmd = "alembic -c backend/alembic.ini upgrade head", description = "Apply database migrations" }
 create-admin = { cmd = "python -m app.cli create-admin", description = "Create the initial administrator; append CLI arguments after --" }
