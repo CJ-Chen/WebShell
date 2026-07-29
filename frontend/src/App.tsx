@@ -67,6 +67,16 @@ import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import { api, ApiError, setCsrfToken, terminalWebSocketUrl } from './api'
+import {
+  detectSystemTerminalFontPreset,
+  fontFamilyForPreset,
+  fontLabelForPreset,
+  fontLoadRequests,
+  readTerminalFontPreset,
+  saveTerminalFontPreset,
+  terminalFontOptions,
+} from './terminalFont'
+import type { TerminalFontPreset } from './terminalFont'
 import type {
   AuditLog,
   AuthPayload,
@@ -596,9 +606,16 @@ function TargetsPage() {
 function TerminalPane({ terminal }: { terminal: TerminalSession | null }) {
   const { message } = AntApp.useApp()
   const containerRef = useRef<HTMLDivElement>(null)
+  const xtermRef = useRef<Terminal | null>(null)
+  const fitRef = useRef<FitAddon | null>(null)
+  const socketRef = useRef<WebSocket | null>(null)
   const [status, setStatus] = useState('disconnected')
   const [displayMode, setDisplayMode] = useState<TerminalSession['persistence_mode']>('auto')
   const displayModeRef = useRef<TerminalSession['persistence_mode']>('auto')
+  const [fontPreset, setFontPreset] = useState<TerminalFontPreset>(() => readTerminalFontPreset(window.localStorage))
+  const fontPresetRef = useRef(fontPreset)
+  fontPresetRef.current = fontPreset
+  const [fontStatus, setFontStatus] = useState<'loading' | 'ready' | 'fallback'>('loading')
   const statusText: Record<string, string> = {
     connecting_ssh: 'SSH 握手中',
     checking_tmux: '检测 tmux',
@@ -616,16 +633,19 @@ function TerminalPane({ terminal }: { terminal: TerminalSession | null }) {
       cursorBlink: true,
       convertEol: false,
       scrollback: 50_000,
-      fontFamily: "'WebShell Iosevka', 'WebShell Sarasa SC', 'Iosevka Term', 'Sarasa Term SC', 'Sarasa Gothic SC', 'SFMono-Regular', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Consolas, 'Liberation Mono', monospace",
+      fontFamily: fontFamilyForPreset(fontPresetRef.current),
       fontSize: 13,
       lineHeight: 1.25,
       theme: { background: '#101514', foreground: '#dbe5e1', cursor: '#57c5b6', selectionBackground: '#315c57' },
     })
     const fit = new FitAddon()
+    xtermRef.current = xterm
+    fitRef.current = fit
     xterm.loadAddon(fit)
     xterm.open(containerRef.current)
     fit.fit()
     const socket = new WebSocket(terminalWebSocketUrl(terminal.id, xterm.cols, xterm.rows))
+    socketRef.current = socket
     socket.binaryType = 'arraybuffer'
     let lastCols = 0
     let lastRows = 0
@@ -641,16 +661,7 @@ function TerminalPane({ terminal }: { terminal: TerminalSession | null }) {
         lastRows = xterm.rows
       }
     }
-    let fontsReady = true
-    void Promise.all([
-      document.fonts.load("13px 'WebShell Iosevka'", 'WebShell 0123 ->'),
-      document.fonts.load("13px 'WebShell Sarasa SC'", '终端中文测试'),
-    ]).then(() => {
-      if (!fontsReady || !containerRef.current) return
-      xterm.clearTextureAtlas()
-      sendSize(true)
-      xterm.refresh(0, xterm.rows - 1)
-    })
+
     socket.onopen = () => {
       setStatus('connecting')
       requestAnimationFrame(() => sendSize(true))
@@ -763,7 +774,6 @@ function TerminalPane({ terminal }: { terminal: TerminalSession | null }) {
     terminalElement.addEventListener('contextmenu', pasteOnRightClick, true)
     terminalElement.addEventListener('paste', pasteFromClipboardEvent, true)
     return () => {
-      fontsReady = false
       observer.disconnect()
       terminalElement.removeEventListener('mouseup', copySelection)
       terminalElement.removeEventListener('contextmenu', pasteOnRightClick, true)
@@ -772,15 +782,73 @@ function TerminalPane({ terminal }: { terminal: TerminalSession | null }) {
       input.dispose()
       socket.close()
       xterm.dispose()
+      xtermRef.current = null
+      fitRef.current = null
+      socketRef.current = null
     }
   }, [message, terminal])
+
+  useEffect(() => {
+    const xterm = xtermRef.current
+    const fit = fitRef.current
+    if (!xterm || !fit) return
+    let active = true
+    xterm.options.fontFamily = fontFamilyForPreset(fontPreset)
+    const loadRequests = fontLoadRequests(fontPreset)
+    setFontStatus(loadRequests.length ? 'loading' : 'ready')
+    void Promise.all(loadRequests.map(({ descriptor, sample }) => document.fonts.load(descriptor, sample))).then((loaded) => {
+      if (!active) return
+      const complete = loaded.every((faces) => faces.length > 0)
+      if (!complete && fontPreset === 'webshell') {
+        const fallback = detectSystemTerminalFontPreset(navigator.userAgent)
+        saveTerminalFontPreset(window.localStorage, fallback)
+        setFontPreset(fallback)
+        setFontStatus('fallback')
+        return
+      }
+      setFontStatus('ready')
+      xterm.clearTextureAtlas()
+      fit.fit()
+      xterm.refresh(0, xterm.rows - 1)
+      const socket = socketRef.current
+      if (socket?.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: 'resize', cols: xterm.cols, rows: xterm.rows }))
+      }
+    }).catch(() => {
+      if (!active || fontPreset !== 'webshell') return
+      const fallback = detectSystemTerminalFontPreset(navigator.userAgent)
+      saveTerminalFontPreset(window.localStorage, fallback)
+      setFontPreset(fallback)
+      setFontStatus('fallback')
+    })
+    return () => { active = false }
+  }, [fontPreset])
+
+  const changeFontPreset = (preset: TerminalFontPreset) => {
+    saveTerminalFontPreset(window.localStorage, preset)
+    setFontPreset(preset)
+    setFontStatus(fontLoadRequests(preset).length ? 'loading' : 'ready')
+  }
 
   if (!terminal) return <div className="workspace-empty"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择或创建终端" /></div>
   return (
     <div className="terminal-pane">
       <div className="terminal-toolbar">
         <div><TerminalIcon size={15} /><strong>{terminal.name}</strong><Tag color={displayMode === 'tmux' ? 'success' : displayMode === 'auto' ? 'processing' : 'warning'}>{displayMode}</Tag></div>
-        <span className={`connection-state ${status === 'connected' ? 'connected' : status === 'disconnected' ? 'disconnected' : 'connecting'}`}><i />{statusText[status] || '连接中'}</span>
+        <div className="terminal-toolbar-actions">
+          <Select
+            aria-label="终端字体"
+            className="terminal-font-select"
+            size="small"
+            value={fontPreset}
+            options={terminalFontOptions.map((option) => ({ value: option.value, label: option.label }))}
+            onChange={(value) => changeFontPreset(value)}
+          />
+          <Tooltip title={fontStatus === 'loading' ? '字体加载中' : fontStatus === 'fallback' ? '内置字体加载失败，已切换系统字体' : `字体：${fontLabelForPreset(fontPreset)}`}>
+            <span className={`font-state ${fontStatus}`} aria-label="字体状态" />
+          </Tooltip>
+          <span className={`connection-state ${status === 'connected' ? 'connected' : status === 'disconnected' ? 'disconnected' : 'connecting'}`}><i />{statusText[status] || '连接中'}</span>
+        </div>
       </div>
       {displayMode === 'shell' && <Alert banner type="warning" showIcon message="未在当前 SSH 会话的 PATH/常见路径中找到 tmux，已降级为普通 shell；断开后任务可能结束" />}
       <div ref={containerRef} className="xterm-host" />

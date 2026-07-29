@@ -20,7 +20,7 @@ from ..models import TargetHost, TerminalSession, User, utcnow
 from ..schemas import Message, TerminalCreate, TerminalPublic, TerminalUpdate
 from ..services.audit import record_audit
 from ..services.ssh import ssh_manager
-from ..services.terminal_capabilities import detect_tmux_command
+from ..services.terminal_capabilities import detect_tmux_command, detect_utf8_locale
 from ..services.terminal_hub import terminal_hub
 from .targets import owned_target
 
@@ -278,6 +278,12 @@ async def terminal_websocket(websocket: WebSocket, terminal_id: str) -> None:
             connection, _identity, _destination = await ssh_manager.connect(db, target)
             command = None
             tmux_command = None
+            utf8_locale = await detect_utf8_locale(connection)
+            process_env = (
+                {"LANG": utf8_locale, "LC_CTYPE": utf8_locale}
+                if utf8_locale
+                else None
+            )
             await websocket.send_json(
                 {"type": "status", "status": "checking_tmux", "mode": terminal_mode}
             )
@@ -299,6 +305,7 @@ async def terminal_websocket(websocket: WebSocket, terminal_id: str) -> None:
                 term_type="xterm-256color",
                 term_size=(initial_cols, initial_rows),
                 encoding=None,
+                env=process_env,
             )
             terminal.status = "connected"
             terminal.persistence_mode = terminal_mode

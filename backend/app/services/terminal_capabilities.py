@@ -31,6 +31,19 @@ def forget_tmux_command(target_id: str) -> None:
     _tmux_detection_cache.pop(target_id, None)
 
 
+async def detect_utf8_locale(connection) -> str | None:
+    result = await connection.run("locale -a 2>/dev/null", check=False)
+    if result.exit_status != 0:
+        return None
+    locales = {line.strip() for line in result.stdout.splitlines() if line.strip()}
+    normalized = {locale.lower().replace("-", "").replace("_", ""): locale for locale in locales}
+    for candidate in ("en_US.UTF-8", "C.UTF-8", "UTF-8"):
+        key = candidate.lower().replace("-", "").replace("_", "")
+        if key in normalized:
+            return normalized[key]
+    return next((locale for locale in locales if "utf8" in locale.lower().replace("-", "")), None)
+
+
 async def detect_tmux_command(connection, target_id: str) -> str | None:
     cached = _cached_tmux_command(target_id)
     if cached is not _CACHE_MISS:

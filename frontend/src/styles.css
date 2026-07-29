@@ -120,6 +120,13 @@ button, input, textarea { letter-spacing: 0; }
 .terminal-toolbar > div { min-width: 0; display: flex; align-items: center; gap: 7px; }
 .terminal-toolbar strong { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .terminal-toolbar .ant-tag { margin: 0; font-size: 9px; line-height: 16px; }
+.terminal-toolbar-actions { flex: 0 0 auto; }
+.terminal-font-select { width: 108px; }
+.terminal-font-select .ant-select-selector { color: #c9d3d0 !important; background: #26302e !important; border-color: #3b4744 !important; font-size: 10px !important; }
+.terminal-font-select .ant-select-arrow { color: #899592; }
+.font-state { width: 7px; height: 7px; display: inline-block; border-radius: 50%; background: #46bd91; }
+.font-state.loading { background: #d99538; }
+.font-state.fallback { background: #d56d57; }
 .connection-state { display: flex; align-items: center; gap: 6px; font-size: 10px; }
 .connection-state i { width: 7px; height: 7px; display: block; background: #77817e; border-radius: 50%; }
 .connection-state.connected i { background: #46bd91; }
@@ -173,6 +180,8 @@ button, input, textarea { letter-spacing: 0; }
   .section-toolbar h3 { font-size: 17px; }
   .section-toolbar .ant-btn span { display: none; }
   .form-grid { grid-template-columns: 1fr; gap: 0; }
+  .terminal-font-select { width: 88px; }
+  .connection-state { font-size: 0; }
 }
 @font-face {
   font-family: 'WebShell Iosevka';
